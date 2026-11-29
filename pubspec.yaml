@@ -2,7 +2,7 @@ name: camera_avfoundation_frame
 description: iOS implementation of the camera plugin.
 repository: https://github.com/zhukeev/camera_avfoundation_frame
 issue_tracker: https://github.com/zhukeev/camera_avfoundation_frame/issues
-version: 0.9.20+12
+version: 0.11.2
 
 environment:
   sdk: ^3.6.0
@@ -15,11 +15,13 @@ flutter:
       ios:
         pluginClass: CameraPlugin
         dartPluginClass: AVFoundationCamera
+        sharedDarwinSource: true
 
 dependencies:
-  camera_platform_interface_frame: ^2.10.12
+  camera_platform_interface_frame: ^2.16.0
   flutter:
     sdk: flutter
+  meta: ^1.10.0
   stream_transform: ^2.0.0
 
 dev_dependencies:
@@ -29,8 +31,12 @@ dev_dependencies:
     sdk: flutter
   leak_tracker_flutter_testing: any
   mockito: ^5.4.4
-  pigeon: ^22.4.2
+  pigeon: ^26.1.1
 
 topics:
   - camera
   - frame
+
+dependency_overrides:
+  camera_platform_interface_frame:
+    path: ../camera_platform_interface_frame

@@ -19,7 +19,7 @@ import 'utils.dart';
 class AVFoundationCamera extends CameraPlatform {
   /// Creates a new AVFoundation-based [CameraPlatform] implementation instance.
   AVFoundationCamera({@visibleForTesting CameraApi? api})
-      : _hostApi = api ?? CameraApi();
+    : _hostApi = api ?? CameraApi();
 
   /// Registers this class as the default instance of [CameraPlatform].
   static void registerWith() {
@@ -66,9 +66,9 @@ class AVFoundationCamera extends CameraPlatform {
   // [startListenFrames] stream
   StreamController<CameraImageData>? _onStreamedFramesController;
 
-  Stream<CameraEvent> _cameraEvents(int cameraId) =>
-      cameraEventStreamController.stream
-          .where((CameraEvent event) => event.cameraId == cameraId);
+  Stream<CameraEvent> _cameraEvents(int cameraId) => cameraEventStreamController
+      .stream
+      .where((CameraEvent event) => event.cameraId == cameraId);
 
   @override
   Future<List<CameraDescription>> availableCameras() async {
@@ -86,12 +86,10 @@ class AVFoundationCamera extends CameraPlatform {
     CameraDescription cameraDescription,
     ResolutionPreset? resolutionPreset, {
     bool enableAudio = false,
-  }) =>
-      createCameraWithSettings(
-        cameraDescription,
-        MediaSettings(
-            resolutionPreset: resolutionPreset, enableAudio: enableAudio),
-      );
+  }) => createCameraWithSettings(
+    cameraDescription,
+    MediaSettings(resolutionPreset: resolutionPreset, enableAudio: enableAudio),
+  );
 
   @override
   Future<int> createCameraWithSettings(
@@ -127,7 +125,7 @@ class AVFoundationCamera extends CameraPlatform {
       () => HostCameraMessageHandler(cameraId, cameraEventStreamController),
     );
 
-    final Completer<void> completer = Completer<void>();
+    final completer = Completer<void>();
 
     unawaited(
       onCameraInitialized(cameraId).first.then((CameraInitializedEvent value) {
@@ -241,7 +239,7 @@ class AVFoundationCamera extends CameraPlatform {
   Future<CameraImageData> capturePreviewFrame() async {
     final dynamic imageData = await _hostApi.capturePreviewFrame();
 
-    return cameraImageFromPlatformData(imageData as Map<dynamic, dynamic>);
+    return cameraImageFromPlatformMap(imageData as Map<dynamic, dynamic>);
   }
 
   @override
@@ -261,15 +259,21 @@ class AVFoundationCamera extends CameraPlatform {
   Future<void> startVideoRecording(
     int cameraId, {
     Duration? maxVideoDuration,
+    String? videoOutputPath,
   }) async {
     // Ignore maxVideoDuration, as it is unimplemented and deprecated.
-    return startVideoCapturing(VideoCaptureOptions(cameraId));
+    return startVideoCapturing(
+      VideoCaptureOptions(cameraId, videoOutputPath: videoOutputPath),
+    );
   }
 
   @override
   Future<void> startVideoCapturing(VideoCaptureOptions options) async {
     // Max video duration is currently not supported.
-    await _hostApi.startVideoRecording(options.streamCallback != null);
+    await _hostApi.startVideoRecording(
+      options.streamCallback != null,
+      options.videoOutputPath,
+    );
 
     if (options.streamCallback != null) {
       _frameStreamController = _createStreamController();
@@ -349,19 +353,15 @@ class AVFoundationCamera extends CameraPlatform {
   }
 
   void _startStreamListener() {
-    const EventChannel cameraEventChannel = EventChannel(
-      'plugins.flutter.io/camera_avfoundation/imageStream',
-    );
-    _platformImageStreamSubscription =
-        cameraEventChannel.receiveBroadcastStream().listen((dynamic imageData) {
+    _platformImageStreamSubscription = imageDataStream().listen((
+      PlatformCameraImageData imageData,
+    ) {
       try {
         _hostApi.receivedImageStreamData();
       } on PlatformException catch (e) {
         throw CameraException(e.code, e.message);
       }
-      _frameStreamController!.add(
-        cameraImageFromPlatformData(imageData as Map<dynamic, dynamic>),
-      );
+      _frameStreamController!.add(cameraImageFromPlatformData(imageData));
     });
   }
 
@@ -369,17 +369,18 @@ class AVFoundationCamera extends CameraPlatform {
     const EventChannel cameraEventChannel = EventChannel(
       'plugins.flutter.io/camera_avfoundation/framesStream',
     );
-    _onStreamedFramesSubscription =
-        cameraEventChannel.receiveBroadcastStream().listen((dynamic imageData) {
-      try {
-        _hostApi.receivedFrameStreamData();
-      } on PlatformException catch (e) {
-        throw CameraException(e.code, e.message);
-      }
-      _onStreamedFramesController!.add(
-        cameraImageFromPlatformData(imageData as Map<dynamic, dynamic>),
-      );
-    });
+    _onStreamedFramesSubscription = cameraEventChannel
+        .receiveBroadcastStream()
+        .listen((dynamic imageData) {
+          try {
+            _hostApi.receivedFrameStreamData();
+          } on PlatformException catch (e) {
+            throw CameraException(e.code, e.message);
+          }
+          _onStreamedFramesController!.add(
+            cameraImageFromPlatformMap(imageData as Map<dynamic, dynamic>),
+          );
+        });
   }
 
   FutureOr<void> _onFrameStreamCancel() async {
@@ -487,6 +488,51 @@ class AVFoundationCamera extends CameraPlatform {
   }
 
   @override
+  Future<void> setVideoStabilizationMode(
+    int cameraId,
+    VideoStabilizationMode mode,
+  ) async {
+    try {
+      final Map<VideoStabilizationMode, PlatformVideoStabilizationMode>
+      availableModes = await _getSupportedVideoStabilizationModeMap(cameraId);
+
+      final PlatformVideoStabilizationMode? platformMode = availableModes[mode];
+      if (platformMode == null) {
+        throw ArgumentError('Unavailable video stabilization mode.', 'mode');
+      }
+      await _hostApi.setVideoStabilizationMode(platformMode);
+    } on PlatformException catch (e) {
+      throw CameraException(e.code, e.message);
+    }
+  }
+
+  @override
+  Future<Iterable<VideoStabilizationMode>> getSupportedVideoStabilizationModes(
+    int cameraId,
+  ) async {
+    return (await _getSupportedVideoStabilizationModeMap(cameraId)).keys;
+  }
+
+  Future<Map<VideoStabilizationMode, PlatformVideoStabilizationMode>>
+  _getSupportedVideoStabilizationModeMap(int cameraId) async {
+    final ret = <VideoStabilizationMode, PlatformVideoStabilizationMode>{};
+
+    for (final VideoStabilizationMode mode in VideoStabilizationMode.values) {
+      final PlatformVideoStabilizationMode? platformMode =
+          _pigeonVideoStabilizationMode(mode);
+      if (platformMode != null) {
+        final bool isSupported = await _hostApi
+            .isVideoStabilizationModeSupported(platformMode);
+        if (isSupported) {
+          ret[mode] = platformMode;
+        }
+      }
+    }
+
+    return ret;
+  }
+
+  @override
   Future<void> pausePreview(int cameraId) async {
     await _hostApi.pausePreview();
   }
@@ -506,6 +552,21 @@ class AVFoundationCamera extends CameraPlatform {
   @override
   Future<void> setImageFileFormat(int cameraId, ImageFileFormat format) async {
     await _hostApi.setImageFileFormat(_pigeonImageFileFormat(format));
+  }
+
+  @override
+  Future<void> setJpegImageQuality(int cameraId, int quality) async {
+    await _hostApi.setJpegImageQuality(quality);
+  }
+
+  @override
+  Future<bool> isZeroShutterLagSupported(int cameraId) {
+    return _hostApi.isZeroShutterLagSupported();
+  }
+
+  @override
+  Future<void> setZeroShutterLagEnabled(int cameraId, bool enabled) async {
+    await _hostApi.setZeroShutterLagEnabled(enabled);
   }
 
   @override
@@ -598,6 +659,29 @@ class AVFoundationCamera extends CameraPlatform {
     // switch as needing an update.
     // ignore: dead_code
     return PlatformResolutionPreset.max;
+  }
+
+  /// Returns a [VideoStabilizationMode]'s Pigeon representation.
+  PlatformVideoStabilizationMode? _pigeonVideoStabilizationMode(
+    VideoStabilizationMode videoStabilizationMode,
+  ) {
+    switch (videoStabilizationMode) {
+      case VideoStabilizationMode.off:
+        return PlatformVideoStabilizationMode.off;
+      case VideoStabilizationMode.level1:
+        return PlatformVideoStabilizationMode.standard;
+      case VideoStabilizationMode.level2:
+        return PlatformVideoStabilizationMode.cinematic;
+      case VideoStabilizationMode.level3:
+        return PlatformVideoStabilizationMode.cinematicExtended;
+    }
+    // The enum comes from a different package, which could get a new value at
+    // any time, so provide a fallback that ensures this won't break when used
+    // with a version that contains new values. This is deliberately outside
+    // the switch rather than a `default` so that the linter will flag the
+    // switch as needing an update.
+    // ignore: dead_code
+    return null;
   }
 
   /// Returns an [ImageFormatGroup]'s Pigeon representation.

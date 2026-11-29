@@ -1,3 +1,13 @@
+## 0.11.2
+
+- `camera_platform_interface_frame` constraint → ^2.16.0 (software ZSL
+  flag; iOS maps it to the native ZSL path — no software backend yet).
+
+## 0.11.1
+
+- Synced with upstream `camera_avfoundation` 0.11.1 (Swift rewrite).
+- Frame pipeline audit — iOS correctness and perf fixes.
+
 ## 0.9.20+12
 
 * updated camera_platform_interface_frame to ^2.10.12
