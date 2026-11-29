@@ -1,4 +1,4 @@
-// Copyright 2013 The Flutter Authors. All rights reserved.
+// Copyright 2013 The Flutter Authors
 // Use of this source code is governed by a BSD-style license that can be
 // found in the LICENSE file.
 
@@ -30,8 +30,7 @@ void main() {
     await testDir.delete(recursive: true);
   });
 
-  final Map<ResolutionPreset, Size> presetExpectedSizes =
-      <ResolutionPreset, Size>{
+  final presetExpectedSizes = <ResolutionPreset, Size>{
     ResolutionPreset.low: const Size(288, 352),
     ResolutionPreset.medium: const Size(480, 640),
     ResolutionPreset.high: const Size(720, 1280),
@@ -54,42 +53,48 @@ void main() {
   // automatic code to fall back to smaller sizes when we need to. Returns
   // whether the image is exactly the desired resolution.
   Future<bool> testCaptureImageResolution(
-      CameraController controller, ResolutionPreset preset) async {
+    CameraController controller,
+    ResolutionPreset preset,
+  ) async {
     final Size expectedSize = presetExpectedSizes[preset]!;
 
     // Take Picture
     final XFile file = await controller.takePicture();
 
     // Load picture
-    final File fileImage = File(file.path);
+    final fileImage = File(file.path);
     final Image image = await decodeImageFromList(fileImage.readAsBytesSync());
 
     // Verify image dimensions are as expected
     expect(image, isNotNull);
     return assertExpectedDimensions(
-        expectedSize, Size(image.height.toDouble(), image.width.toDouble()));
+      expectedSize,
+      Size(image.height.toDouble(), image.width.toDouble()),
+    );
   }
 
-  testWidgets('Capture specific image resolutions',
-      (WidgetTester tester) async {
+  testWidgets('Capture specific image resolutions', (
+    WidgetTester tester,
+  ) async {
     final List<CameraDescription> cameras =
         await CameraPlatform.instance.availableCameras();
     if (cameras.isEmpty) {
       return;
     }
-    for (final CameraDescription cameraDescription in cameras) {
-      bool previousPresetExactlySupported = true;
+    for (final cameraDescription in cameras) {
+      var previousPresetExactlySupported = true;
       for (final MapEntry<ResolutionPreset, Size> preset
           in presetExpectedSizes.entries) {
-        final CameraController controller = CameraController(
-          cameraDescription,
+        final controller = CameraController(cameraDescription, preset.key);
+        await controller.initialize();
+        final bool presetExactlySupported = await testCaptureImageResolution(
+          controller,
           preset.key,
         );
-        await controller.initialize();
-        final bool presetExactlySupported =
-            await testCaptureImageResolution(controller, preset.key);
-        assert(!(!previousPresetExactlySupported && presetExactlySupported),
-            'The camera took higher resolution pictures at a lower resolution.');
+        assert(
+          !(!previousPresetExactlySupported && presetExactlySupported),
+          'The camera took higher resolution pictures at a lower resolution.',
+        );
         previousPresetExactlySupported = presetExactlySupported;
         await controller.dispose();
       }
@@ -100,48 +105,53 @@ void main() {
   // automatic code to fall back to smaller sizes when we need to. Returns
   // whether the image is exactly the desired resolution.
   Future<bool> testCaptureVideoResolution(
-      CameraController controller, ResolutionPreset preset) async {
+    CameraController controller,
+    ResolutionPreset preset,
+  ) async {
     final Size expectedSize = presetExpectedSizes[preset]!;
 
     // Take Video
     await controller.startVideoRecording();
-    sleep(const Duration(milliseconds: 300));
+    await Future<void>.delayed(const Duration(milliseconds: 300));
     final XFile file = await controller.stopVideoRecording();
 
     // Load video metadata
-    final File videoFile = File(file.path);
-    final VideoPlayerController videoController =
-        VideoPlayerController.file(videoFile);
+    final videoFile = File(file.path);
+    final videoController = VideoPlayerController.file(videoFile);
     await videoController.initialize();
     final Size video = videoController.value.size;
 
     // Verify image dimensions are as expected
     expect(video, isNotNull);
     return assertExpectedDimensions(
-        expectedSize, Size(video.height, video.width));
+      expectedSize,
+      Size(video.height, video.width),
+    );
   }
 
-  testWidgets('Capture specific video resolutions',
-      (WidgetTester tester) async {
+  testWidgets('Capture specific video resolutions', (
+    WidgetTester tester,
+  ) async {
     final List<CameraDescription> cameras =
         await CameraPlatform.instance.availableCameras();
     if (cameras.isEmpty) {
       return;
     }
-    for (final CameraDescription cameraDescription in cameras) {
-      bool previousPresetExactlySupported = true;
+    for (final cameraDescription in cameras) {
+      var previousPresetExactlySupported = true;
       for (final MapEntry<ResolutionPreset, Size> preset
           in presetExpectedSizes.entries) {
-        final CameraController controller = CameraController(
-          cameraDescription,
-          preset.key,
-        );
+        final controller = CameraController(cameraDescription, preset.key);
         await controller.initialize();
         await controller.prepareForVideoRecording();
-        final bool presetExactlySupported =
-            await testCaptureVideoResolution(controller, preset.key);
-        assert(!(!previousPresetExactlySupported && presetExactlySupported),
-            'The camera took higher resolution pictures at a lower resolution.');
+        final bool presetExactlySupported = await testCaptureVideoResolution(
+          controller,
+          preset.key,
+        );
+        assert(
+          !(!previousPresetExactlySupported && presetExactlySupported),
+          'The camera took higher resolution pictures at a lower resolution.',
+        );
         previousPresetExactlySupported = presetExactlySupported;
         await controller.dispose();
       }
@@ -155,7 +165,7 @@ void main() {
       return;
     }
 
-    final CameraController controller = CameraController(
+    final controller = CameraController(
       cameras[0],
       ResolutionPreset.low,
     );
@@ -164,36 +174,34 @@ void main() {
     await controller.prepareForVideoRecording();
 
     int startPause;
-    int timePaused = 0;
+    var timePaused = 0;
 
     await controller.startVideoRecording();
     final int recordingStart = DateTime.now().millisecondsSinceEpoch;
-    sleep(const Duration(milliseconds: 500));
+    await Future<void>.delayed(const Duration(milliseconds: 500));
 
     await controller.pauseVideoRecording();
     startPause = DateTime.now().millisecondsSinceEpoch;
-    sleep(const Duration(milliseconds: 500));
+    await Future<void>.delayed(const Duration(milliseconds: 500));
     await controller.resumeVideoRecording();
     timePaused += DateTime.now().millisecondsSinceEpoch - startPause;
 
-    sleep(const Duration(milliseconds: 500));
+    await Future<void>.delayed(const Duration(milliseconds: 500));
 
     await controller.pauseVideoRecording();
     startPause = DateTime.now().millisecondsSinceEpoch;
-    sleep(const Duration(milliseconds: 500));
+    await Future<void>.delayed(const Duration(milliseconds: 500));
     await controller.resumeVideoRecording();
     timePaused += DateTime.now().millisecondsSinceEpoch - startPause;
 
-    sleep(const Duration(milliseconds: 500));
+    await Future<void>.delayed(const Duration(milliseconds: 500));
 
     final XFile file = await controller.stopVideoRecording();
     final int recordingTime =
         DateTime.now().millisecondsSinceEpoch - recordingStart;
 
-    final File videoFile = File(file.path);
-    final VideoPlayerController videoController = VideoPlayerController.file(
-      videoFile,
-    );
+    final videoFile = File(file.path);
+    final videoController = VideoPlayerController.file(videoFile);
     await videoController.initialize();
     final int duration = videoController.value.duration.inMilliseconds;
     await videoController.dispose();
@@ -208,7 +216,7 @@ void main() {
       return;
     }
 
-    final CameraController controller = CameraController(
+    final controller = CameraController(
       cameras[0],
       ResolutionPreset.low,
     );
@@ -229,7 +237,7 @@ void main() {
       return;
     }
 
-    final CameraController controller = CameraController(
+    final controller = CameraController(
       cameras[0],
       ResolutionPreset.low,
     );
@@ -241,8 +249,10 @@ void main() {
   });
 
   /// Start streaming with specifying the ImageFormatGroup.
-  Future<CameraImageData> startStreaming(List<CameraDescription> cameras,
-      ImageFormatGroup? imageFormatGroup) async {
+  Future<CameraImageData> startStreaming(
+    List<CameraDescription> cameras,
+    ImageFormatGroup? imageFormatGroup,
+  ) async {
     final CameraController controller = CameraController(
       cameras[0],
       ResolutionPreset.low,
@@ -250,7 +260,7 @@ void main() {
     );
 
     await controller.initialize();
-    final Completer<CameraImageData> completer = Completer<CameraImageData>();
+    final completer = Completer<CameraImageData>();
 
     await controller.startImageStream((CameraImageData image) {
       if (!completer.isCompleted) {
@@ -265,31 +275,30 @@ void main() {
     return completer.future;
   }
 
-  testWidgets(
-    'image streaming with imageFormatGroup',
-    (WidgetTester tester) async {
-      final List<CameraDescription> cameras =
-          await CameraPlatform.instance.availableCameras();
-      if (cameras.isEmpty) {
-        return;
-      }
+  testWidgets('image streaming with imageFormatGroup', (
+    WidgetTester tester,
+  ) async {
+    final List<CameraDescription> cameras =
+        await CameraPlatform.instance.availableCameras();
+    if (cameras.isEmpty) {
+      return;
+    }
 
-      CameraImageData image = await startStreaming(cameras, null);
-      expect(image, isNotNull);
-      expect(image.format.group, ImageFormatGroup.bgra8888);
-      expect(image.planes.length, 1);
+    CameraImageData image = await startStreaming(cameras, null);
+    expect(image, isNotNull);
+    expect(image.format.group, ImageFormatGroup.bgra8888);
+    expect(image.planes.length, 1);
 
-      image = await startStreaming(cameras, ImageFormatGroup.yuv420);
-      expect(image, isNotNull);
-      expect(image.format.group, ImageFormatGroup.yuv420);
-      expect(image.planes.length, 2);
+    image = await startStreaming(cameras, ImageFormatGroup.yuv420);
+    expect(image, isNotNull);
+    expect(image.format.group, ImageFormatGroup.yuv420);
+    expect(image.planes.length, 2);
 
-      image = await startStreaming(cameras, ImageFormatGroup.bgra8888);
-      expect(image, isNotNull);
-      expect(image.format.group, ImageFormatGroup.bgra8888);
-      expect(image.planes.length, 1);
-    },
-  );
+    image = await startStreaming(cameras, ImageFormatGroup.bgra8888);
+    expect(image, isNotNull);
+    expect(image.format.group, ImageFormatGroup.bgra8888);
+    expect(image.planes.length, 1);
+  });
 
   testWidgets('Recording with video streaming', (WidgetTester tester) async {
     final List<CameraDescription> cameras =
@@ -298,19 +307,21 @@ void main() {
       return;
     }
 
-    final CameraController controller = CameraController(
+    final controller = CameraController(
       cameras[0],
       ResolutionPreset.low,
     );
     await controller.initialize();
     await controller.prepareForVideoRecording();
-    final Completer<CameraImageData> completer = Completer<CameraImageData>();
-    await controller.startVideoRecording(onAvailable: (CameraImageData image) {
-      if (!completer.isCompleted) {
-        completer.complete(image);
-      }
-    });
-    sleep(const Duration(milliseconds: 500));
+    final completer = Completer<CameraImageData>();
+    await controller.startVideoRecording(
+      onAvailable: (CameraImageData image) {
+        if (!completer.isCompleted) {
+          completer.complete(image);
+        }
+      },
+    );
+    await Future<void>.delayed(const Duration(milliseconds: 500));
     await controller.stopVideoRecording();
     await controller.dispose();
 
@@ -318,30 +329,36 @@ void main() {
   });
 
   // Test fileFormat is respected when taking a picture.
-  testWidgets('Capture specific image output formats',
-      (WidgetTester tester) async {
+  testWidgets('Capture specific image output formats', (
+    WidgetTester tester,
+  ) async {
     final List<CameraDescription> cameras =
         await CameraPlatform.instance.availableCameras();
     if (cameras.isEmpty) {
       return;
     }
-    for (final CameraDescription cameraDescription in cameras) {
+    for (final cameraDescription in cameras) {
       for (final ImageFileFormat fileFormat in ImageFileFormat.values) {
-        final CameraController controller = CameraController(
+        final controller = CameraController(
           cameraDescription,
           ResolutionPreset.low,
         );
         await controller.initialize();
-        await CameraPlatform.instance
-            .setImageFileFormat(controller.cameraId, fileFormat);
+        await CameraPlatform.instance.setImageFileFormat(
+          controller.cameraId,
+          fileFormat,
+        );
 
         final XFile file = await controller.takePicture();
         await controller.dispose();
-        expect(file.path.endsWith(fileFormat.name), true);
+        final String expectedExtension = switch (fileFormat) {
+          ImageFileFormat.jpeg => 'jpg',
+          ImageFileFormat.heif => 'heif',
+        };
+        expect(file.path.endsWith(expectedExtension), true);
       }
     }
   });
-
   group('Camera settings', () {
     testWidgets('Control FPS', (WidgetTester tester) async {
       final List<CameraDescription> cameras =
@@ -374,8 +391,11 @@ void main() {
       }
 
       for (int n = 0; n < lengths.length - 1; n++) {
-        expect(lengths[n], lessThan(lengths[n + 1]),
-            reason: 'incrementing fps should increment file size');
+        expect(
+          lengths[n],
+          lessThan(lengths[n + 1]),
+          reason: 'incrementing fps should increment file size',
+        );
       }
     });
 
@@ -411,8 +431,11 @@ void main() {
       }
 
       for (int n = 0; n < lengths.length - 1; n++) {
-        expect(lengths[n], lessThan(lengths[n + 1]),
-            reason: 'incrementing video bitrate should increment file size');
+        expect(
+          lengths[n],
+          lessThan(lengths[n + 1]),
+          reason: 'incrementing video bitrate should increment file size',
+        );
       }
     });
 
@@ -455,8 +478,11 @@ void main() {
       }
 
       for (int n = 0; n < lengths.length - 1; n++) {
-        expect(lengths[n], lessThan(lengths[n + 1]),
-            reason: 'incrementing audio bitrate should increment file size');
+        expect(
+          lengths[n],
+          lessThan(lengths[n + 1]),
+          reason: 'incrementing audio bitrate should increment file size',
+        );
       }
     });
   });
