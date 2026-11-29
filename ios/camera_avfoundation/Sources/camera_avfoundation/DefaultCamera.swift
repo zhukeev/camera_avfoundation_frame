@@ -42,6 +42,10 @@ final class DefaultCamera: FLTCam, Camera {
   /// Videos are written to disk by `videoAdaptor` on an internal queue managed by AVFoundation.
   private let photoIOQueue = DispatchQueue(label: "io.flutter.camera.photoIOQueue")
 
+  /// CIContext is expensive to create; a single shared instance is safe to
+  /// reuse from any thread.
+  private let sharedCIContext = CIContext()
+
   /// Tracks the latest pixel buffer sent from AVFoundation's sample buffer delegate callback.
   /// Used to deliver the latest pixel buffer to the flutter engine via the `copyPixelBuffer` API.
   private var latestPixelBuffer: CVPixelBuffer?
@@ -1110,10 +1114,14 @@ final class DefaultCamera: FLTCam, Camera {
   }
 
   func capturePreviewFrame(completion: @escaping ([String: Any]?, FlutterError?) -> Void) {
-    if let map = lastFrameStore.buildPreviewFrameMap(copyBytes: true) {
-      completion(map, nil)
-    } else {
-      completion(nil, FlutterError(code: "no_image", message: "No image available", details: nil))
+    // The plane copy is multi-megabyte work — keep it off the main thread.
+    photoIOQueue.async {
+      if let map = self.lastFrameStore.buildPreviewFrameMap(copyBytes: true) {
+        completion(map, nil)
+      } else {
+        completion(
+          nil, FlutterError(code: "no_frame", message: "No frame available", details: nil))
+      }
     }
   }
 
@@ -1132,35 +1140,38 @@ final class DefaultCamera: FLTCam, Camera {
 
     let formatUInt = UInt32(formatRaw)
 
-    switch formatUInt {
-    case kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange,
-      kCVPixelFormatType_420YpCbCr8BiPlanarFullRange:
-      handleYuv420(
-        imageData: imageData,
-        outputPath: outputPath,
-        rotationDegrees: rotationDegrees,
-        quality: quality,
-        completion: completion
-      )
-
-    case kCVPixelFormatType_32BGRA:
-      handleBgra8888(
-        imageData: imageData,
-        outputPath: outputPath,
-        rotationDegrees: rotationDegrees,
-        quality: quality,
-        completion: completion
-      )
-
-    default:
-      completion(
-        nil,
-        FlutterError(
-          code: "unsupported_format",
-          message: "Unsupported image format: \(formatRaw)",
-          details: nil
+    // Buffer rebuild, render and encode are heavy — keep them off the main thread.
+    photoIOQueue.async {
+      switch formatUInt {
+      case kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange,
+        kCVPixelFormatType_420YpCbCr8BiPlanarFullRange:
+        self.handleYuv420(
+          imageData: imageData,
+          outputPath: outputPath,
+          rotationDegrees: rotationDegrees,
+          quality: quality,
+          completion: completion
         )
-      )
+
+      case kCVPixelFormatType_32BGRA:
+        self.handleBgra8888(
+          imageData: imageData,
+          outputPath: outputPath,
+          rotationDegrees: rotationDegrees,
+          quality: quality,
+          completion: completion
+        )
+
+      default:
+        completion(
+          nil,
+          FlutterError(
+            code: "unsupported_format",
+            message: "Unsupported image format: \(formatRaw)",
+            details: nil
+          )
+        )
+      }
     }
   }
 
@@ -1210,8 +1221,39 @@ final class DefaultCamera: FLTCam, Camera {
     let yPlane = CVPixelBufferGetBaseAddressOfPlane(buffer, 0)!
     let uvPlane = CVPixelBufferGetBaseAddressOfPlane(buffer, 1)!
 
-    yData.copyBytes(to: yPlane.assumingMemoryBound(to: UInt8.self), count: yData.count)
-    uvData.copyBytes(to: uvPlane.assumingMemoryBound(to: UInt8.self), count: uvData.count)
+    // Copy row-by-row honoring both source and destination bytesPerRow —
+    // the destination planes may be padded and must not be filled contiguously.
+    let yDstBpr = CVPixelBufferGetBytesPerRowOfPlane(buffer, 0)
+    let uvDstBpr = CVPixelBufferGetBytesPerRowOfPlane(buffer, 1)
+    let ySrcBpr = planes[0]["bytesPerRow"] as? Int ?? width
+    let uvSrcBpr = planes[1]["bytesPerRow"] as? Int ?? width
+    let uvH = height / 2
+
+    guard yData.count >= height * ySrcBpr, uvData.count >= uvH * uvSrcBpr else {
+      CVPixelBufferUnlockBaseAddress(buffer, [])
+      completion(
+        nil, FlutterError(code: "invalid_data", message: "Plane data too small", details: nil))
+      return
+    }
+
+    yData.withUnsafeBytes { src in
+      if let srcPtr = src.baseAddress {
+        let rowBytes = min(ySrcBpr, yDstBpr)
+        for row in 0..<height {
+          memcpy(
+            yPlane.advanced(by: row * yDstBpr), srcPtr.advanced(by: row * ySrcBpr), rowBytes)
+        }
+      }
+    }
+    uvData.withUnsafeBytes { src in
+      if let srcPtr = src.baseAddress {
+        let rowBytes = min(uvSrcBpr, uvDstBpr)
+        for row in 0..<uvH {
+          memcpy(
+            uvPlane.advanced(by: row * uvDstBpr), srcPtr.advanced(by: row * uvSrcBpr), rowBytes)
+        }
+      }
+    }
 
     CVPixelBufferUnlockBaseAddress(buffer, [])
 
@@ -1297,10 +1339,8 @@ final class DefaultCamera: FLTCam, Camera {
       rotated = ciImage
     }
 
-    let context = CIContext()
-
     guard let colorSpace = CGColorSpace(name: CGColorSpace.sRGB),
-      let cgImage = context.createCGImage(
+      let cgImage = sharedCIContext.createCGImage(
         rotated, from: rotated.extent, format: .RGBA8, colorSpace: colorSpace)
     else {
       completion(
@@ -1332,16 +1372,19 @@ final class DefaultCamera: FLTCam, Camera {
     outputPath: String, rotationDegrees: Int32,
     quality: Int32, completion: @escaping (String?, FlutterError?) -> Void
   ) {
-    do {
-      let path = try lastFrameStore.writeJpeg(
-        to: outputPath,
-        rotationDegrees: Int(rotationDegrees),
-        quality: Int(quality)
-      )
-      completion(path, nil)
-    } catch {
-      completion(
-        nil, FlutterError(code: "write_failed", message: error.localizedDescription, details: nil))
+    // Encoding and file IO are heavy — keep them off the main thread.
+    photoIOQueue.async {
+      do {
+        let path = try self.lastFrameStore.writeJpeg(
+          to: outputPath,
+          rotationDegrees: Int(rotationDegrees),
+          quality: Int(quality)
+        )
+        completion(path, nil)
+      } catch {
+        completion(
+          nil, FlutterError(code: "write_failed", message: error.localizedDescription, details: nil))
+      }
     }
   }
 

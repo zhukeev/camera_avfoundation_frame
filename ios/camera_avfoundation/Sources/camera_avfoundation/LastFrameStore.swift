@@ -48,14 +48,26 @@ final class LastFrameStore {
     private(set) var last: StoredFrame?
     private var lastAcceptTsNs: UInt64 = 0
 
-    /// Throttling between accepts (nanoseconds). 10ms by default.
-    var defaultMinIntervalNs: UInt64 = 10_000_000
+    /// Ring of reused frame buffers — avoids allocating multi-MB Data per frame.
+    /// A published slot stays untouched until the ring wraps, giving readers a
+    /// grace window before reuse (same semantics as the Android store).
+    private static let ringCount = 3
+    private var ringIndex = 0
+    private var ringY: [Data] = []
+    private var ringUV: [Data] = []
+    private var ringBGRA: [Data] = []
 
-    func setFrameFps(_ fps: Int?) { 
+    /// Throttling between accepts (nanoseconds). 10ms by default.
+    private static let fallbackMinIntervalNs: UInt64 = 10_000_000
+    var defaultMinIntervalNs: UInt64 = LastFrameStore.fallbackMinIntervalNs
+
+    func setFrameFps(_ fps: Int?) {
         if let v = fps, v > 0 {
             defaultMinIntervalNs = UInt64(1_000_000_000) / UInt64(v)
         } else {
-            defaultMinIntervalNs = 0
+            // No fps configured -> keep the default throttle instead of
+            // processing (and copying) every single camera frame.
+            defaultMinIntervalNs = LastFrameStore.fallbackMinIntervalNs
         }
         lastAcceptTsNs = 0
     }
@@ -95,19 +107,21 @@ final class LastFrameStore {
             let uvBpr = CVPixelBufferGetBytesPerRowOfPlane(pixel, 1)
             let uvH   = h / 2
 
-            // Pack Y tightly: bytesPerRow = width
-            var yData = Data(count: w * h)
-            yData.withUnsafeMutableBytes { dst in
+            // Pack Y tightly into a reused ring slot (bytesPerRow = width)
+            if ringY.count != ringCount || ringY[0].count != w * h {
+                ringY = (0..<ringCount).map { _ in Data(count: w * h) }
+            }
+            if ringUV.count != ringCount || ringUV[0].count != w * uvH {
+                ringUV = (0..<ringCount).map { _ in Data(count: w * uvH) }
+            }
+            ringY[ringIndex].withUnsafeMutableBytes { dst in
                 guard let dstPtr = dst.baseAddress else { return }
                 for row in 0..<h {
                     let srcRow = yBase.advanced(by: row * yBpr)
                     memcpy(dstPtr.advanced(by: row * w), srcRow, w)
                 }
             }
-
-            // Pack UV tightly: bytesPerRow = width (U,V,U,V,...)
-            var uvData = Data(count: w * uvH)
-            uvData.withUnsafeMutableBytes { dst in
+            ringUV[ringIndex].withUnsafeMutableBytes { dst in
                 guard let dstPtr = dst.baseAddress else { return }
                 for row in 0..<uvH {
                     let srcRow = uvBase.advanced(by: row * uvBpr)
@@ -116,7 +130,7 @@ final class LastFrameStore {
             }
 
             newFrame = StoredFrame(
-                payload: .nv12(y: yData, uv: uvData),
+                payload: .nv12(y: ringY[ringIndex], uv: ringUV[ringIndex]),
                 width: w, height: h, tsNs: now
             )
 
@@ -126,8 +140,10 @@ final class LastFrameStore {
             let srcBpr   = CVPixelBufferGetBytesPerRow(pixel)
             let tightBpr = w * 4
 
-            var bgra = Data(count: h * tightBpr)
-            bgra.withUnsafeMutableBytes { dst in
+            if ringBGRA.count != ringCount || ringBGRA[0].count != h * tightBpr {
+                ringBGRA = (0..<ringCount).map { _ in Data(count: h * tightBpr) }
+            }
+            ringBGRA[ringIndex].withUnsafeMutableBytes { dst in
                 guard let dstPtr = dst.baseAddress else { return }
                 for row in 0..<h {
                     let srcRow = base.advanced(by: row * srcBpr)
@@ -136,7 +152,7 @@ final class LastFrameStore {
             }
 
             newFrame = StoredFrame(
-                payload: .bgra(bytes: bgra, bytesPerRow: tightBpr),
+                payload: .bgra(bytes: ringBGRA[ringIndex], bytesPerRow: tightBpr),
                 width: w, height: h, tsNs: now
             )
 
@@ -148,6 +164,7 @@ final class LastFrameStore {
         guard let f = newFrame else { return false }
         last = f
         lastAcceptTsNs = now
+        ringIndex = (ringIndex + 1) % LastFrameStore.ringCount
 
         if let listener = onFrameListener,
            let map = buildPreviewFrameMap(copyBytes: copyBytesForCallback) {
@@ -290,6 +307,12 @@ final class LastFrameStore {
     }
 }
 
+// MARK: - Shared render context
+
+/// CIContext is expensive to create; a single shared instance is safe to
+/// reuse from any thread.
+private let sharedCIContext = CIContext(options: nil)
+
 // MARK: - Rotation
 
 private func rotate(cgImage: CGImage, degrees: Int) throws -> CGImage {
@@ -309,8 +332,7 @@ private func rotate(cgImage: CGImage, degrees: Int) throws -> CGImage {
         // Fallback for non-right-angle values: rotate arbitrary angle.
         oriented = ci.transformed(by: CGAffineTransform(rotationAngle: CGFloat(norm) * .pi / 180))
     }
-    let ctx = CIContext(options: nil)
-    guard let out = ctx.createCGImage(oriented, from: oriented.extent) else {
+    guard let out = sharedCIContext.createCGImage(oriented, from: oriented.extent) else {
         throw LastFrameStore.JPEGError.finalizeFailed
     }
     return out
@@ -384,7 +406,6 @@ private func makeCGImage(from f: LastFrameStore.StoredFrame) -> CGImage? {
         }
 
         let ci = CIImage(cvPixelBuffer: pixel)
-        let ctx = CIContext(options: nil)
-        return ctx.createCGImage(ci, from: ci.extent)
+        return sharedCIContext.createCGImage(ci, from: ci.extent)
     }
 }
